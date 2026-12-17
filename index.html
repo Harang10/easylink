@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>링크 오픈</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="pc">
+  <div class="hero">
+    <div>
+      <span class="pill"><span class="dot" id="dot"></span><span id="statusText">연결 중</span></span>
+      <h1>폰의 링크를<br>노트북에서 바로.</h1>
+      <p>QR을 한 번 찍어 두면, 폰에서 보낸 링크가 이 화면에서 자동으로 열려요.</p>
+      <ul class="steps">
+        <li><b>1</b>폰 카메라로 QR 찍기</li>
+        <li><b>2</b>폰에서 링크 공유 또는 붙여넣기</li>
+        <li><b>3</b>노트북에서 자동으로 열림</li>
+      </ul>
+      <div class="banner" id="popupBanner">
+        <strong>새 탭으로 열리게 하려면</strong>
+        주소창 오른쪽의 팝업 차단 아이콘을 눌러 <strong>항상 허용</strong>을 선택하세요.
+        허용 전에는 이 탭이 링크로 바로 이동해요.
+      </div>
+    </div>
+    <div class="qrcard">
+      <div id="qr"></div>
+      <div class="cap">카메라로 스캔하세요</div>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-head">
+      <h2>최근 받은 링크</h2>
+      <button class="link" id="newCodeBtn">QR 새로 만들기</button>
+    </div>
+    <div class="list" id="list"></div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script src="qrcode.js"></script>
+<script src="common.js"></script>
+<script>
+let code = localStorage.getItem('pcCode');
+if (!isValidCode(code)) { code = newCode(); localStorage.setItem('pcCode', code); }
+
+const $ = (id) => document.getElementById(id);
+
+function drawQr() {
+  const qr = qrcode(0, 'M');
+  qr.addData(new URL('send.html?to=' + code, location.href).href);
+  qr.make();
+  $('qr').innerHTML = qr.createSvgTag({ cellSize: 6, margin: 0, scalable: true });
+}
+
+function setStatus(on, text) {
+  $('dot').className = 'dot ' + (on ? 'on' : 'off');
+  $('statusText').textContent = text;
+}
+
+function toast(text) {
+  const t = $('toast'); t.textContent = text; t.classList.add('show');
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove('show'), 2500);
+}
+
+// 받은 링크 기록 (이 브라우저에만 저장, 최근 10개)
+function getHistory() { try { return JSON.parse(localStorage.getItem('history') || '[]'); } catch (_) { return []; } }
+function renderHistory() {
+  const h = getHistory();
+  const list = $('list');
+  if (!h.length) { list.innerHTML = '<div class="empty">아직 받은 링크가 없어요</div>'; return; }
+  list.innerHTML = '';
+  for (const { url, t } of h) {
+    let host = url; try { host = new URL(url).hostname.replace(/^www\./, ''); } catch (_) {}
+    const a = document.createElement('a');
+    a.className = 'item'; a.href = url; a.target = '_blank'; a.rel = 'noopener';
+    const time = new Date(t).toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' });
+    a.innerHTML = '<span class="fav"></span><span class="meta"><div class="host"></div><div class="url"></div></span><time></time>';
+    a.querySelector('.fav').textContent = host.charAt(0).toUpperCase();
+    a.querySelector('.host').textContent = host;
+    a.querySelector('.url').textContent = url;
+    a.querySelector('time').textContent = time;
+    list.append(a);
+  }
+}
+function addHistory(url) {
+  const h = getHistory().filter(x => x.url !== url);
+  h.unshift({ url, t: Date.now() });
+  localStorage.setItem('history', JSON.stringify(h.slice(0, 10)));
+  renderHistory();
+}
+
+function onLink(text) {
+  const url = extractUrl(text);
+  if (!url) return;
+  addHistory(url);
+  // 새 탭으로 열기 시도. 팝업이 막혀 있으면 이 탭에서 바로 이동해요.
+  const w = window.open(url, '_blank');
+  if (w) { toast('링크를 열었어요'); return; }
+  localStorage.setItem('popupBlocked', '1');
+  location.href = url;
+}
+
+let gen = 0;
+async function connect() {
+  const my = ++gen;
+  let fails = 0;
+  while (my === gen) {
+    setStatus(true, '연결됨 · 대기 중');
+    try {
+      const r = await fetch(RELAY + '/' + code, { cache: 'no-store' });
+      if (my !== gen) return;
+      if (!r.ok) throw new Error(r.status);
+      const text = (await r.text()).trim();
+      if (text) onLink(text);
+      fails = 0;
+    } catch (_) {
+      if (my !== gen) return;
+      fails++;
+      setStatus(false, '다시 연결하는 중');
+      await new Promise(res => setTimeout(res, Math.min(2000 * fails, 15000)));
+    }
+  }
+}
+
+$('newCodeBtn').onclick = () => {
+  if (!confirm('QR을 새로 만들면 연결된 폰에서 다시 QR을 찍어야 해요. 계속할까요?')) return;
+  code = newCode(); localStorage.setItem('pcCode', code);
+  drawQr(); connect();
+};
+
+// 뒤로 가기로 돌아왔을 때 다시 연결
+window.addEventListener('pageshow', (e) => { if (e.persisted) connect(); });
+
+if (localStorage.getItem('popupBlocked')) $('popupBanner').classList.add('show');
+drawQr();
+renderHistory();
+connect();
+</script>
+</body>
+</html>
